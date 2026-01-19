@@ -1,40 +1,57 @@
-node{
-     
-    stage('SCM Checkout'){
-        git url: 'https://github.com/MithunTechnologiesDevOps/java-web-app-docker.git',branch: 'master'
+pipeline {
+    agent any
+    environment {
+        DOCKERHUB_USER = 'naceurbrahem'
+        DOCKERHUB_CRED_ID = 'dockerhub-login' 
+        // Cet ID doit correspondre EXACTEMENT à celui créé dans l'interface Jenkins
+        SSH_CRED_ID = 'NaceurBrahem' 
+        VM_IP = '192.168.0.65'
+        VM_USER = 'NaceurBrahem'
     }
-    
-    stage(" Maven Clean Package"){
-      def mavenHome =  tool name: "Maven-3.5.6", type: "maven"
-      def mavenCMD = "${mavenHome}/bin/mvn"
-      sh "${mavenCMD} clean package"
-      
-    } 
-    
-    
-    stage('Build Docker Image'){
-        sh 'docker build -t dockerhandson/java-web-app .'
-    }
-    
-    stage('Push Docker Image'){
-        withCredentials([string(credentialsId: 'Docker_Hub_Pwd', variable: 'Docker_Hub_Pwd')]) {
-          sh "docker login -u dockerhandson -p ${Docker_Hub_Pwd}"
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
         }
-        sh 'docker push dockerhandson/java-web-app'
-     }
-     
-      stage('Run Docker Image In Dev Server'){
-        
-        def dockerRun = ' docker run  -d -p 8080:8080 --name java-web-app dockerhandson/java-web-app'
-         
-         sshagent(['DOCKER_SERVER']) {
-          sh 'ssh -o StrictHostKeyChecking=no ubuntu@172.31.20.72 docker stop java-web-app || true'
-          sh 'ssh  ubuntu@172.31.20.72 docker rm java-web-app || true'
-          sh 'ssh  ubuntu@172.31.20.72 docker rmi -f  $(docker images -q) || true'
-          sh "ssh  ubuntu@172.31.20.72 ${dockerRun}"
-       }
-       
+        stage('Build WAR (Maven)') {
+            steps {
+                sh 'mvn clean package'
+            }
+        }
+        stage('Docker Build & Push') {
+            steps {
+                script {
+                    sh "docker build -t ${DOCKERHUB_USER}/java-app:latest ."
+                    withCredentials([usernamePassword(credentialsId: DOCKERHUB_CRED_ID, passwordVariable: 'PASS', usernameVariable: 'USER')]) {
+                        sh "echo ${PASS} | docker login -u ${USER} --password-stdin"
+                        sh "docker push ${DOCKERHUB_USER}/java-app:latest"
+                    }
+                }
+            }
+        }
+        stage('Deploy to VMware') {
+            steps {
+                // Utilisation de la variable SSH_CRED_ID définie en haut
+                sshagent(["${SSH_CRED_ID}"]) { 
+                    sh """
+                        ssh -o StrictHostKeyChecking=no ${VM_USER}@${VM_IP} "
+                            docker stop my-app || true
+                            docker rm my-app || true
+                            docker pull ${DOCKERHUB_USER}/java-app:latest
+                            docker run -d --name my-app -p 8081:8080 ${DOCKERHUB_USER}/java-app:latest
+                        "
+                    """
+                }
+            }
+        }
     }
-     
-     
+    post {
+        success {
+            echo 'Félicitations ! Déploiement réussi sur VMware.'
+        }
+        failure {
+            echo 'Le pipeline a échoué. Vérifiez que la clé privée dans Jenkins est correcte.'
+        }
+    }
 }
